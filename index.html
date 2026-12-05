@@ -128,6 +128,8 @@ button:focus-visible{outline:3px solid #7364a2;outline-offset:3px}
 .tool.sound{width:43px}
 .tool.sound[aria-pressed=true]{background:#f1c369}
 .lodge-tool{background:#ceddb7}
+.camera-view{background:#f6e2ab}
+.camera-view[aria-pressed=true]{background:#eadbea}
 
  .pet-status{
   position:absolute;z-index:2;top:calc(var(--top) + 56px);left:var(--left);
@@ -154,8 +156,9 @@ meter::-moz-meter-bar{border-radius:7px;background:#ffc371}
 }
 #scene{display:block;width:100%;height:100%;outline:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #scene:focus-visible{outline:3px dashed #87455e;outline-offset:-6px}
+.room:not([data-view=overview]) #scene{cursor:grab}
 .room[data-hot=true] #scene{cursor:grab}
-.room[data-activity=held] #scene{cursor:grabbing}
+.room[data-activity=held] #scene,.room[data-panning=true] #scene{cursor:grabbing}
 .room-notice,.load{position:absolute;pointer-events:none;margin:0;text-align:center;font-size:12px}
 .room-notice{left:50%;top:calc(var(--top) + 117px);transform:translateX(-50%);width:max-content;max-width:87%;padding:5px 9px;z-index:1;border:1px solid #7e8764;border-radius:8px;background:#ffffe7;color:#47504b}
 .load{inset:50% 0 auto;color:#52634e}
@@ -362,6 +365,7 @@ meter::-moz-meter-bar{border-radius:7px;background:#ffc371}
       <button type="button" id="openStudio" class="tool draw-tool"><i aria-hidden="true" class="pencil-icon"></i>画猫</button>
       <button type="button" class="tool" id="journal" aria-label="打开相册"><span class="book-icon" aria-hidden="true"></span>相册</button>
       <button type="button" class="tool lodge-tool" id="openLodge"><span class="lodge-icon" aria-hidden="true"></span>小屋</button>
+      <button type="button" id="cameraView" class="tool camera-view" aria-pressed="false" aria-label="看全屋">全屋</button>
     </div>
   </header>
 
@@ -373,10 +377,10 @@ meter::-moz-meter-bar{border-radius:7px;background:#ffc371}
     </div>
     <div class="care-values"><button id="affinity" type="button" class="affinity">亲密 1</button><span class="fish-value"><i class="tool-illustration fish-treat" aria-hidden="true"></i><span id="fishBalance">16</span><span class="visually-hidden"> 小鱼干</span></span></div>
   </aside>
-  <section class="room" id="room" aria-label="宠物窝">
-    <canvas id="scene" tabindex="0" aria-label="小屋。拖动下方道具照料，长按或拖动小猫可以抱起来。键盘可用数字键一至六选道具，再按回车使用。"></canvas>
+  <section class="room" id="room" aria-label="宠物窝" data-view="follow">
+    <canvas id="scene" tabindex="0" aria-label="小屋。拖空地移动镜头，长按小猫可以抱起来。拖动下方道具照料。键盘可用方向键移动镜头，数字键一至六选道具，再按回车使用。"></canvas>
     <p id="roomNotice" class="room-notice" aria-live="polite" hidden></p>
-    <p id="careHint" class="care-hint" aria-live="polite">把下面的道具拖进小窝</p>
+    <p id="careHint" class="care-hint" aria-live="polite">拖空地看小窝，拖道具照料粉肠</p>
     <div id="photoFlash" aria-hidden="true"></div>
     <div class="room-tools">
       <button type="button" class="tool sound" id="sound" aria-label="开启声音" aria-pressed="false"><i class="sound-icon" aria-hidden="true"></i></button>
@@ -1260,6 +1264,7 @@ let actionTarget=center, reaction=null, gesture=null, held=null, fall=null, wand
 let play=null, soundOn=false, audio=null, master=null, guestAt=null;
 let drawnPet=null, armed=null, toolDrag=null, offering=null;
 let strokes=0,lastStrokeAt=0;
+let cameraMode='follow';
 
 const studio=createStudio((selected,warning)=>{
   drawnPet=selected;
@@ -1491,11 +1496,14 @@ const lodge=createLodge({progress,assets,save,notify,sound,start,capture:{
 }});
 function snapshot(){
   if(!view)return null;
-  const {stage,scale:pixelRatio}=view;
-  const frame=document.createElement('canvas'),fit=Math.min(pixelRatio,416/Math.max(stage.w,stage.h));
-  frame.width=Math.max(1,Math.round(stage.w*fit));frame.height=Math.max(1,Math.round(stage.h*fit));
-  frame.getContext('2d').drawImage(canvas,stage.x*pixelRatio,stage.y*pixelRatio,stage.w*pixelRatio,
-    stage.h*pixelRatio,0,0,frame.width,frame.height);
+  const {stage,scale:pixelRatio,w,h}=view;
+  const x=Math.max(0,stage.x),y=Math.max(0,stage.y);
+  const width=Math.min(w,stage.x+stage.w)-x,height=Math.min(h,stage.y+stage.h)-y;
+  if(width<1||height<1)return null;
+  const frame=document.createElement('canvas'),fit=Math.min(pixelRatio,416/Math.max(width,height));
+  frame.width=Math.max(1,Math.round(width*fit));frame.height=Math.max(1,Math.round(height*fit));
+  frame.getContext('2d').drawImage(canvas,x*pixelRatio,y*pixelRatio,width*pixelRatio,
+    height*pixelRatio,0,0,frame.width,frame.height);
   try{return frame.toDataURL('image/jpeg',.8);}catch{return null;}
 }
 function petHeight(){return clamp(view.stage.w*.157,37,116);}
@@ -1640,6 +1648,7 @@ function update(dt){
 function resize(){
   const box=canvas.getBoundingClientRect(),scale=Math.min(devicePixelRatio||1,2);
   if(view?.w===box.width&&view.h===box.height&&view.scale===scale)return;
+  if(view&&(gesture||toolDrag||held))interrupt();
   const w=box.width,h=box.height;
   const small=w<570,compact=h<540&&w>h;
   const top=compact?9:small?98:82;
@@ -1648,11 +1657,49 @@ function resize(){
   const art=images.roomAngle,ratio=art.naturalWidth/art.naturalHeight;
   const width=Math.min(w*(compact ? .56 : small ? 1.035 : .83),usable*ratio,880);
   const height=width/ratio;
-  const stage={w:width,h:height,x:(w-width)*.5,y:top+(usable-height)*.47};
-  view={w,h,scale,stage};
+  const overview={w:width,h:height,x:(w-width)*.5,y:top+(usable-height)*.47};
+  const closeWidth=w/h<.88?Math.max(w*1.86,h*1.16*ratio):Math.max(w*(compact ? .95 : 1.025),h*1.18*ratio);
+  const close={w:closeWidth,h:closeWidth/ratio};
+  if(cameraMode==='manual')setCameraMode('follow');
+  view={w,h,scale,overview,close,stage:null};
+  view.stage=cameraTarget();
   canvas.width=Math.max(1,Math.round(w*scale));
   canvas.height=Math.max(1,Math.round(h*scale));
   ctx.setTransform(scale,0,0,scale,0,0);
+}
+function setCameraMode(value){
+  if(cameraMode===value)return;
+  cameraMode=value;room.dataset.view=value;
+  const button=$('cameraView');
+  button.textContent=value==='follow'?'全屋':'跟拍';
+  button.setAttribute('aria-label',value==='follow'?'看全屋':'跟拍小猫');
+  button.setAttribute('aria-pressed',String(value==='overview'));
+}
+$('cameraView').onclick=()=>{
+  if(!view||gesture||held||toolDrag)return;
+  selectTool(null);
+  setCameraMode(cameraMode==='follow'?'overview':'follow');
+};
+function cameraTarget(){
+  if(cameraMode==='overview')return {...view.overview};
+  const {w,h,close}=view;
+  const focusX=center.x+(pet.x-center.x)*.76;
+  const focusY=center.y+(pet.y-center.y)*.70;
+  return {w:close.w,h:close.h,x:w*.50-focusX*close.w,y:h*.632-focusY*close.h};
+}
+function updateCamera(dt){
+  if(cameraMode==='manual'||gesture||toolDrag||held||mode==='drop')return;
+  const target=cameraTarget(),stage=view.stage;
+  const rate=Math.abs(target.w-stage.w)>1?7:4.7;
+  const ease=reduced.matches?1:1-Math.exp(-dt*rate);
+  stage.x+=(target.x-stage.x)*ease;stage.y+=(target.y-stage.y)*ease;
+  stage.w+=(target.w-stage.w)*ease;stage.h+=(target.h-stage.h)*ease;
+}
+function panRoom(x,y){
+  const {w,h,stage}=view;
+  stage.x=clamp(x,w*.50-stage.w*.79,w*.50-stage.w*.21);
+  stage.y=clamp(y,h*.54-stage.h*.88,h*.54-stage.h*.32);
+  setCameraMode('manual');
 }
 function oval(x,y,rx,ry,fill,stroke=null,angle=0){
   ctx.beginPath();ctx.ellipse(x,y,rx,ry,angle,0,Math.PI*2);
@@ -1667,9 +1714,9 @@ function rounded(x,y,w,h,r,color,stroke=null){
 function line(x,y,bx,by,color='#45364a'){
   ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(bx,by);ctx.stroke();
 }
-let backdrop=null;
-function paintRoom(){
-  const {w,h,stage}=view;
+let backdrop=null,roomShadow=null;
+function paintPaper(){
+  const {w,h}=view;
   const paper=ctx.createRadialGradient(w*.54,h*.38,32,w*.52,h*.42,Math.max(w,h)*.70);
   paper.addColorStop(0,'#fff6e7');
   paper.addColorStop(.54,'#f8ebd5');
@@ -1679,12 +1726,18 @@ function paintRoom(){
   for(let y=10;y<h;y+=15){
     for(let x=(y%2?9:16);x<w;x+=16)ctx.fillRect(x,y,1,1);
   }
-  const x=stage.x+stage.w*.50,y=stage.y+stage.h*.77;
-  ctx.save();ctx.translate(x,y);ctx.scale(1,.50);
-  const shadow=ctx.createRadialGradient(0,0,0,0,0,stage.w*.51);
-  shadow.addColorStop(0,'#73504334');shadow.addColorStop(.62,'#76504020');shadow.addColorStop(1,'#76504000');
-  ctx.fillStyle=shadow;ctx.fillRect(-stage.w*.52,-stage.w*.52,stage.w*1.04,stage.w*1.04);
-  ctx.restore();
+}
+function drawRoom(){
+  const {stage}=view;
+  if(!roomShadow){
+    roomShadow=document.createElement('canvas');
+    roomShadow.width=roomShadow.height=192;
+    const brush=roomShadow.getContext('2d');
+    const shadow=brush.createRadialGradient(96,96,0,96,96,95);
+    shadow.addColorStop(0,'#73504334');shadow.addColorStop(.62,'#76504020');shadow.addColorStop(1,'#76504000');
+    brush.fillStyle=shadow;brush.fillRect(0,0,192,192);
+  }
+  ctx.drawImage(roomShadow,stage.x-stage.w*.02,stage.y+stage.h*.51,stage.w*1.04,stage.h*.52);
   ctx.drawImage(images.roomAngle,stage.x,stage.y,stage.w,stage.h);
 }
 function drawSunDust(){
@@ -1856,12 +1909,13 @@ function drawParticles(){
 }
 function repaint(){
   if(!backdrop||backdrop.view!==view){
-    paintRoom();
+    paintPaper();
     const base=document.createElement('canvas');
     base.width=canvas.width;base.height=canvas.height;
     base.getContext('2d').drawImage(canvas,0,0);
     backdrop={canvas:base,view};
   }else ctx.drawImage(backdrop.canvas,0,0,view.w,view.h);
+  drawRoom();
   drawSunDust();
   renderOnFloor();
   drawParticles();drawTool();
@@ -1991,7 +2045,7 @@ for(const button of controls){
 canvas.addEventListener('pointerdown',event=>{
   if(!view||event.button!==0||gesture||toolDrag||mode==='drop'||mode==='held')return;
   const p=point(event);
-  if(armed){beginTool(event,armed,canvas);return;}
+  if(armed&&(isFloor(p)||nearPet(p,20)||inside(p,hitBed))){beginTool(event,armed,canvas);return;}
   if(inside(p,hitBall)){beginTool(event,'play',canvas);return;}
   if(nearPet(p)){
     event.preventDefault();audioReady();
@@ -2000,7 +2054,15 @@ canvas.addEventListener('pointerdown',event=>{
   }
   if(inside(p,hitBowl)){beginTool(event,'feed',canvas);return;}
   if(inside(p,hitWater)){beginTool(event,'water',canvas);return;}
-  if(inside(p,hitGuest)&&lodge.guestPresent())lodge.open('visitors',$('visitEntry'));
+  if(inside(p,hitGuest)&&lodge.guestPresent()){
+    lodge.open('visitors',$('visitEntry'));return;
+  }
+  if(cameraMode!=='overview'){
+    event.preventDefault();
+    gesture={id:event.pointerId,type:'pan',x:event.clientX,y:event.clientY,
+      left:view.stage.x,top:view.stage.y,moved:false};
+    canvas.setPointerCapture(event.pointerId);
+  }
 });
 canvas.addEventListener('pointermove',event=>{
   if(!view)return;
@@ -2008,6 +2070,17 @@ canvas.addEventListener('pointermove',event=>{
   room.dataset.hot=String(!armed&&nearPet(p));
   if(toolDrag?.id===event.pointerId){moveTool(event);return;}
   if(gesture?.id!==event.pointerId)return;
+  if(gesture.type==='pan'){
+    const dx=event.clientX-gesture.x,dy=event.clientY-gesture.y;
+    if(!gesture.moved&&Math.hypot(dx,dy)<6)return;
+    if(!gesture.moved){
+      gesture.moved=true;
+      selectTool(null);
+      room.dataset.panning='true';
+    }
+    panRoom(gesture.left+dx,gesture.top+dy);
+    return;
+  }
   gesture.last=p;
   if(gesture.type==='pet'&&Math.hypot((p.x-gesture.start.x)*view.stage.w,(p.y-gesture.start.y)*view.stage.h)>8){
     beginHold(gesture.start,gesture.id);gesture.type='grab';
@@ -2018,6 +2091,7 @@ function endGesture(event,cancelled=false){
   if(endTool(event,cancelled))return;
   if(!gesture||event&&gesture.id!==event.pointerId)return;
   const done=gesture;gesture=null;
+  if(done.type==='pan'){delete room.dataset.panning;return;}
   if(held?.pointer===done.id){release(cancelled);return;}
   if(!cancelled&&done.type==='pet'&&mode==='idle'){
     reaction={face:'glance',until:clock+.55};
@@ -2042,6 +2116,13 @@ window.addEventListener('keydown',event=>{
   if(kind){event.preventDefault();selectTool(kind);canvas.focus({preventScroll:true});}
 });
 canvas.addEventListener('keydown',event=>{
+  const steps={ArrowLeft:[32,0],ArrowRight:[-32,0],ArrowUp:[0,32],ArrowDown:[0,-32]};
+  const move=steps[event.key];
+  if(move&&view&&cameraMode!=='overview'&&!gesture&&!held&&!toolDrag){
+    event.preventDefault();
+    panRoom(view.stage.x+move[0],view.stage.y+move[1]);
+    return;
+  }
   if(!armed||![' ','Enter'].includes(event.key)||event.repeat)return;
   event.preventDefault();audioReady();
   if(armed==='pet'||armed==='brush'){strokePet(armed);return;}
@@ -2077,7 +2158,7 @@ async function main(){
     const dt=clamp((now-last)/1000,0,.046);last=now;
     if(!document.hidden){
       lodge.updateClock();
-      if(!$('album').open&&!$('lodge').open&&!$('studio').open)update(dt);
+      if(!$('album').open&&!$('lodge').open&&!$('studio').open){update(dt);updateCamera(dt);}
       repaint();
     }
     requestAnimationFrame(frame);
